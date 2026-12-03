@@ -4,6 +4,7 @@ use crate::groups::{
     KIND_GROUP_EDIT_METADATA_9002, KIND_GROUP_REMOVE_USER_9001, KIND_GROUP_SET_ROLES_9006,
     KIND_GROUP_USER_JOIN_REQUEST_9021, KIND_GROUP_USER_LEAVE_REQUEST_9022, NON_GROUP_ALLOWED_KINDS,
 };
+use crate::private_inbox::{self, PrivateInbox};
 use crate::Groups;
 use nostr_sdk::prelude::*;
 use relay_builder::{EventContext, EventProcessor, Result, StoreCommand};
@@ -26,6 +27,7 @@ use tracing::debug;
 pub struct GroupsRelayProcessor {
     groups: Arc<Groups>,
     relay_pubkey: PublicKey,
+    private_inbox: PrivateInbox,
 }
 
 impl GroupsRelayProcessor {
@@ -38,7 +40,14 @@ impl GroupsRelayProcessor {
         Self {
             groups,
             relay_pubkey,
+            private_inbox: PrivateInbox::default(),
         }
+    }
+
+    /// Sets who, besides each recipient, may read private events.
+    pub fn with_private_inbox(mut self, private_inbox: PrivateInbox) -> Self {
+        self.private_inbox = private_inbox;
+        self
     }
 
     /// Get a reference to the groups state manager
@@ -89,6 +98,8 @@ impl EventProcessor for GroupsRelayProcessor {
     ) -> Result<()> {
         // For groups relay, we need to verify access to group queries
         for filter in filters {
+            private_inbox::verify_filter(filter, context.authed_pubkey.as_ref())?;
+
             // Check if this filter queries group-related data
             if self.is_group_query(filter) {
                 // Get all group tags from the filter
@@ -137,6 +148,13 @@ impl EventProcessor for GroupsRelayProcessor {
         _custom_state: Arc<RwLock<()>>,
         context: &EventContext,
     ) -> Result<bool> {
+        if !self
+            .private_inbox
+            .can_read(event, context.authed_pubkey.as_ref())
+        {
+            return Ok(false);
+        }
+
         // Check if this is a group event
         if let Some(group_ref) = self.groups.find_group_from_event(event, &context.subdomain) {
             // Group event - check access control using the group's can_see_event method
@@ -156,6 +174,7 @@ impl EventProcessor for GroupsRelayProcessor {
         context: &EventContext,
     ) -> Result<Vec<StoreCommand>> {
         let subdomain = context.subdomain.clone();
+        private_inbox::validate(&event, Timestamp::now())?;
 
         // Allow events through for unmanaged groups (groups not in relay state)
         // Per NIP-29: In unmanaged groups, everyone is considered a member

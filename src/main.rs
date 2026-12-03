@@ -1,3 +1,5 @@
+// The relay's connection future is laid out in this crate too (see lib.rs).
+#![recursion_limit = "256"]
 #![warn(clippy::missing_errors_doc)]
 #![warn(clippy::missing_panics_doc)]
 #![warn(clippy::missing_safety_doc)]
@@ -127,6 +129,7 @@ async fn async_main() -> Result<()> {
         db_path: relay_settings.db_path.clone(),
         max_limit: relay_settings.max_limit,
         max_subscriptions: relay_settings.max_subscriptions,
+        private_events: relay_settings.private_events.clone(),
     };
 
     if let Some(target_url) = args.relay_url {

@@ -273,6 +273,60 @@ mod tests {
         assert!(can_see);
     }
 
+    /// The relay key reads every event of a private group, but not a DM, even
+    /// one tagged with that group.
+    #[tokio::test]
+    async fn test_relay_key_cannot_read_private_events() {
+        let (_tmp_dir, database, admin_keys) = setup_test_with_sender().await;
+        let (_, member_keys, non_member_keys) = create_test_keys().await;
+        let (processor, _) = create_test_processor(database, admin_keys.clone()).await;
+        let context = |keys: &Keys| EventContext {
+            authed_pubkey: Some(keys.public_key()),
+            subdomain: Arc::new(Scope::Default),
+            relay_pubkey: admin_keys.public_key(),
+        };
+
+        let group_id = "private_dm_test";
+        let group_tag = || Tag::custom(TagKind::h(), [group_id]);
+        let create_group = create_test_event(
+            &admin_keys,
+            9007,
+            vec![
+                group_tag(),
+                Tag::custom(TagKind::d(), [group_id]),
+                Tag::custom(TagKind::Custom("private".into()), [""]),
+            ],
+        )
+        .await;
+        let add_member = create_test_event(
+            &admin_keys,
+            9000,
+            vec![group_tag(), Tag::public_key(member_keys.public_key())],
+        )
+        .await;
+        for event in [create_group, add_member] {
+            processor
+                .handle_event(event, empty_state(), &context(&admin_keys))
+                .await
+                .unwrap();
+        }
+
+        let to_non_member = Tag::public_key(non_member_keys.public_key());
+        for tags in [
+            vec![to_non_member.clone()],
+            vec![to_non_member, group_tag()],
+        ] {
+            let dm = create_test_event(&member_keys, 4, tags).await;
+            assert!(!processor
+                .can_see_event(&dm, empty_state(), &context(&admin_keys))
+                .unwrap());
+            // Its author, a member of the group, still reads it.
+            assert!(processor
+                .can_see_event(&dm, empty_state(), &context(&member_keys))
+                .unwrap());
+        }
+    }
+
     #[tokio::test]
     async fn test_verify_filters_private_group() {
         let (_tmp_dir, database, admin_keys) = setup_test_with_sender().await;

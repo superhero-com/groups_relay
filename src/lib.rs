@@ -1,3 +1,7 @@
+// relay_builder nests one type per middleware; with NegentropyRefusal the
+// connection future passes rustc's default query depth of 128.
+#![recursion_limit = "256"]
+
 pub mod app_state;
 pub mod config;
 pub mod create_client;
@@ -8,6 +12,7 @@ pub mod groups_event_processor;
 pub mod handler;
 pub mod metrics;
 pub mod metrics_handler;
+pub mod private_inbox;
 #[cfg(test)]
 pub mod relay_middleware_integration_tests;
 #[cfg(test)]

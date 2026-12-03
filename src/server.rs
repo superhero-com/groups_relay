@@ -1,11 +1,17 @@
 use crate::{
-    app_state::HttpServerState, config, groups::Groups,
-    groups_event_processor::GroupsRelayProcessor, handler, metrics,
+    app_state::HttpServerState,
+    config,
+    groups::Groups,
+    groups_event_processor::GroupsRelayProcessor,
+    handler, metrics,
     metrics_handler::PrometheusSubscriptionMetricsHandler,
-    sampled_metrics_handler::SampledMetricsHandler, RelayDatabase,
+    private_inbox::{self, NegentropyRefusal, PrivateInbox},
+    sampled_metrics_handler::SampledMetricsHandler,
+    RelayDatabase,
 };
 use anyhow::Result;
 use axum::{response::IntoResponse, routing::get, Router};
+use nostr_sdk::Timestamp;
 use relay_builder::{handle_upgrade, HandlerFactory, WebSocketUpgrade};
 use relay_builder::{
     CryptoHelper, Nip40ExpirationMiddleware, Nip70Middleware, RelayBuilder, RelayConfig, RelayInfo,
@@ -20,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::timeout::TimeoutLayer;
-use tracing::info;
+use tracing::{info, warn};
 
 pub struct ServerState {
     pub http_state: Arc<HttpServerState>,
@@ -36,6 +42,20 @@ pub async fn run_server(
     database: Arc<RelayDatabase>,
     groups: Arc<Groups>,
 ) -> Result<()> {
+    // Checked before anything starts: a zero period would panic in the sweeper.
+    let sweep_interval = settings.private_events.expiry_sweep_interval;
+    anyhow::ensure!(
+        !sweep_interval.is_zero(),
+        "private_events.expiry_sweep_interval must be greater than zero"
+    );
+    let trusted_readers = settings.private_events.trusted_reader_keys()?;
+    if trusted_readers.is_empty() {
+        info!("No trusted readers: private events are served only to their recipients");
+    } else {
+        let keys: Vec<String> = trusted_readers.iter().map(|key| key.to_hex()).collect();
+        info!("Trusted readers of private events: {}", keys.join(", "));
+    }
+
     // Setup metrics
     let metrics_handle = metrics::setup_metrics()?;
     let http_state = Arc::new(HttpServerState::new(groups.clone()));
@@ -62,6 +82,7 @@ pub async fn run_server(
     };
 
     let _crypto_helper = CryptoHelper::new(Arc::new(relay_keys.clone()));
+    let sweep_database = Arc::clone(&database);
     let mut relay_config =
         RelayConfig::new(settings.relay_url.clone(), database, relay_keys.clone())
             .with_subdomains_from_url(&settings.relay_url)
@@ -72,7 +93,8 @@ pub async fn run_server(
     // Enable NIP-42 authentication
     relay_config.enable_auth = true;
 
-    let groups_processor = GroupsRelayProcessor::new(groups.clone(), relay_keys.public_key);
+    let groups_processor = GroupsRelayProcessor::new(groups.clone(), relay_keys.public_key)
+        .with_private_inbox(PrivateInbox::new(trusted_readers));
 
     // Create cancellation token and connection counter
     let cancellation_token = CancellationToken::new();
@@ -84,7 +106,7 @@ pub async fn run_server(
         description: "A specialized relay implementing NIP-29 for Nostr group management. This relay is under development and all data may be deleted in the future".to_string(),
         pubkey: relay_keys.public_key.to_string(),
         contact: "https://daniel.nos.social".to_string(),
-        supported_nips: vec![1, 9, 11, 29, 40, 42, 70],
+        supported_nips: vec![1, 9, 11, 29, 40, 42, 59, 70],
         software: "groups_relay".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         icon: Some("https://pfp.nostr.build/c60f4853a6d4ae046bdbbd935f0ccd7354c9c411c324b411666d325562a5a906.png".to_string()),
@@ -103,6 +125,7 @@ pub async fn run_server(
                 chain
                     .with(Nip40ExpirationMiddleware::new())
                     .with(Nip70Middleware)
+                    .with(NegentropyRefusal)
             })
             .await?,
     );
@@ -197,6 +220,19 @@ pub async fn run_server(
             // Update total groups by privacy settings
             for (private, closed, count) in groups_for_metrics.count_groups_by_privacy() {
                 metrics::groups_by_privacy(private, closed).set(count as f64);
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        let mut interval = time::interval(sweep_interval);
+        interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match private_inbox::delete_expired(&sweep_database, Timestamp::now(), 1000).await {
+                Ok(0) => {}
+                Ok(count) => info!("Deleted {count} expired private events"),
+                Err(e) => warn!("Expired private event sweep failed: {e}"),
             }
         }
     });

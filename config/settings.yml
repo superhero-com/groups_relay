@@ -24,3 +24,14 @@ relay:
     idle_timeout: "5m"
     # Maximum number of concurrent connections (optional)
     max_connections: 300
+
+  # Kind 4 DMs and kind 1059 gift wraps: served after NIP-42 AUTH only to their
+  # recipient, a DM's author and trusted readers, and deleted once their NIP-40
+  # expiration passes.
+  private_events:
+    # Pubkeys (hex or npub) that may read every private event, such as the push
+    # notification service's key. Nobody by default. As an environment variable:
+    # NIP29__relay__private_events__trusted_readers="npub1...,npub1..."
+    # trusted_readers: ["npub1..."]
+    # How often expired private events are deleted (humantime format, above 0)
+    expiry_sweep_interval: "10m"

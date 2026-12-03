@@ -30,7 +30,9 @@ CYAN='\033[0;36m'
 MAGENTA='\033[0;35m'
 NC='\033[0m' # No Color
 
-# Testing with Gift Wrap kind only
+# Testing with Gift Wrap kind only. The relay serves a gift wrap only to its
+# p-tagged recipient after NIP-42 AUTH, so the script addresses its gift wraps
+# to its own key and logs in before every query.
 ALLOWED_KINDS=(1059)
 
 # Global variables to store results
@@ -147,7 +149,9 @@ setup_keys() {
     fi
     
     PUBLIC_KEY=$(echo "$PRIVATE_KEY" | nak key public)
-    
+    # nak signs events and AUTH with this key; it reads stdin as an event, not a key
+    export NOSTR_SECRET_KEY="$PRIVATE_KEY"
+
     if [ "$VERBOSE" = true ]; then
         echo -e "${GREEN}Using public key: $PUBLIC_KEY${NC}"
     fi
@@ -287,7 +291,7 @@ test_event_publishing() {
         fi
         
         # Use timeout to prevent hanging on rate-limited requests
-        if timeout 10s bash -c "echo '$PRIVATE_KEY' | nak event -k $kind -c '$content' '$relay_url' 2>&1" > /tmp/nak_output 2>&1; then
+        if timeout 10s bash -c "echo '{}' | nak event -k $kind -p '$PUBLIC_KEY' -c '$content' '$relay_url' 2>&1" > /tmp/nak_output 2>&1; then
             local end_time=$(get_time_ms)
             local latency=$((end_time - start_time))
             
@@ -372,7 +376,7 @@ test_event_reading() {
     for i in {1..5}; do
         local kind=$(get_random_kind)
         local content=$(generate_content_for_kind $kind $i)
-        echo "$PRIVATE_KEY" | nak event -k $kind -c "$content" -t "test=groups-latency" "$relay_url" &> /dev/null
+        echo '{}' | nak event -k $kind -p "$PUBLIC_KEY" -c "$content" -t "test=groups-latency" "$relay_url" &> /dev/null
         sleep_ms 200
     done
     
@@ -386,21 +390,21 @@ test_event_reading() {
         
         case $query_type in
             0)  # Query by author
-                query_cmd="nak req -a '$PUBLIC_KEY' -l 200 '$relay_url'"
+                query_cmd="nak req --force-pre-auth -a '$PUBLIC_KEY' -l 200 '$relay_url'"
                 ;;
             1)  # Query by specific allowed kind
-                query_cmd="nak req -k $kind -l 200 '$relay_url'"
+                query_cmd="nak req --force-pre-auth -k $kind -l 200 '$relay_url'"
                 ;;
             2)  # Query by tag
-                query_cmd="nak req -t 'test=groups-latency' -l 200 '$relay_url'"
+                query_cmd="nak req --force-pre-auth -t 'test=groups-latency' -l 200 '$relay_url'"
                 ;;
             3)  # Query with time range
                 since=$(($(date +%s) - 3600))
-                query_cmd="nak req --since '$since' -k $kind -l 200 '$relay_url'"
+                query_cmd="nak req --force-pre-auth --since '$since' -k $kind -l 200 '$relay_url'"
                 ;;
             4)  # Query multiple allowed kinds
                 kind2=$(get_random_kind)
-                query_cmd="nak req -k $kind -k $kind2 -l 200 '$relay_url'"
+                query_cmd="nak req --force-pre-auth -k $kind -k $kind2 -l 200 '$relay_url'"
                 ;;
         esac
         
@@ -414,6 +418,13 @@ test_event_reading() {
                 ((rate_limited++))
                 if [ "$VERBOSE" = true ]; then
                     echo "Read $i: Rate limited"
+                fi
+            elif grep -q "CLOSED:" /tmp/nak_read_output 2>/dev/null; then
+                # The relay refused the query: there is no latency to record
+                failed=$((failed + 1))
+                if [ "$VERBOSE" = true ]; then
+                    echo "Read $i: Refused"
+                    cat /tmp/nak_read_output
                 fi
             else
                 ((successful++))
