@@ -297,13 +297,13 @@ test_event_publishing() {
             
             # Check if we got rate limited or rejected
             if grep -q "rate\|limit\|429\|too many\|restricted\|not allowed" /tmp/nak_output 2>/dev/null; then
-                ((rate_limited++))
+                rate_limited=$((rate_limited + 1))
                 if [ "$VERBOSE" = true ]; then
                     echo "Event $i (kind $kind): Rate limited or rejected"
                     cat /tmp/nak_output
                 fi
             else
-                ((successful++))
+                successful=$((successful + 1))
                 echo "$latency" >> "$temp_file"
                 
                 if [ "$VERBOSE" = true ]; then
@@ -311,7 +311,7 @@ test_event_publishing() {
                 fi
             fi
         else
-            ((failed++))
+            failed=$((failed + 1))
             if [ "$VERBOSE" = true ]; then
                 echo "Event $i (kind $kind): Failed or timed out"
             fi
@@ -415,7 +415,7 @@ test_event_reading() {
             
             # Check if we got rate limited
             if grep -q "rate\|limit\|429\|too many" /tmp/nak_read_output 2>/dev/null; then
-                ((rate_limited++))
+                rate_limited=$((rate_limited + 1))
                 if [ "$VERBOSE" = true ]; then
                     echo "Read $i: Rate limited"
                 fi
@@ -427,7 +427,7 @@ test_event_reading() {
                     cat /tmp/nak_read_output
                 fi
             else
-                ((successful++))
+                successful=$((successful + 1))
                 echo "$latency" >> "$temp_file"
                 
                 if [ "$VERBOSE" = true ]; then
@@ -435,7 +435,7 @@ test_event_reading() {
                 fi
             fi
         else
-            ((failed++))
+            failed=$((failed + 1))
             if [ "$VERBOSE" = true ]; then
                 echo "Read $i: Failed or timed out"
             fi
